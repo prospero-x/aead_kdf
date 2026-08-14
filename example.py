@@ -83,8 +83,8 @@ __nonce_bytes = 12
 #
 #      E.g. on a SnapdragonX - X126100 with 8 cores, 8 threads, 2.96 GHz
 # clockspeed, n = 21, r = 8, p = 1, key derivation takes approx. 10 seconds.
-__min_nbits = 17
-__max_nbits = 22
+__min_nbits = 14
+__max_nbits = 24
 
 
 #      r: the "scrypt" KDF algorithm (RFC 7914) takes a takes a parameter "r"
@@ -263,19 +263,23 @@ def validate_yaml_file(fname):
 
     if nbits < __min_nbits:
         util.log_fatal(
-            f'Your value for nbits: {nbits} is too low. Decryption attempts'
-          + f' will only cost {128*2**nbits*__r/1024/1024} MiB of RAM per'
-          + f' decryption, which is insufficiently hard for an attacker. It'
-          + f' will also take a trivial amount of time to decrypt.\n Allowed'
-          + f' values for "nbits" are: [{__min_nbits,__max_nbits}].'
+            f'Your value for nbits: {nbits} is too low.\n\nDecryption attempts'
+          + f' will only cost {128*2**nbits*__r/1024/1024:.0f} MiB, which is'
+          + f' insufficiently hard for an attacker. Decryption will also take'
+          + f' a trivial amount of time, making brute-force attacks easier.\n\n'
+          + f'Allowed values for "nbits" are in range:'
+          + f' [{__min_nbits},{__max_nbits}].'
         )
 
-    if nbits < __min_nbits:
+    if nbits > __max_nbits:
+        RAM_GiB = 128*2**nbits*__r/1024/1024/1024
         util.log_fatal(
-            f'Your value for nbits: {nbits} is too high. Decryption attempts'
-          + f' will cost {128*2**nbits*__r/1024/1024} MiB of RAM per'
-          + f' decryption. "n" also determines the wait time for decryption.\n'
-          + f' Allowed values for "nbits" are: [{__min_nbits,__max_nbits}].'
+            f'Your value for nbits: {nbits} is too high.\n\nDecryption by'
+          + f' authorized users will cost {RAM_GiB:.0f} GiB of RAM. "n" also'
+          + f' determines the total time for encryption as well as for'
+          + f' decryption, and n=2**{nbits} will take too long.\n\n'
+          + f'Allowed values for "nbits" are in range:'
+          + f' [{__min_nbits},{__max_nbits}].'
         )
 
     return opts

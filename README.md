@@ -60,7 +60,7 @@ Modify the following parameters in `encryption_opts.yaml`:
 
 - `cipher_name`: AES-128, AES-192, or AES-256
 
-- `nbits`: Recommended between 17 and 22
+- `nbits`: Integer between 14 and 22
 
 `nbits` determines the parameter `n=2**nbits`. Total memory consumed will be: `2**nbits` KiB. Doubling `n` (incrementing `nbits` by 1) doubles the encryption/decryption time.
 
