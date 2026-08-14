@@ -18,6 +18,13 @@ The benefit of Scrypt is that is can be tuned to be hard in both time and space.
 
 1. Python >= 3.8
 2. `pip`. to download `pip`, download the `get_pip.py` script from: [pip.pypa.io/en/stable/installation](https://pip.pypa.io/en/stable/installation/) and run `python get_pip.py`
+3. Install dependencies (recommended: install `pew` and run `pip install` from inside a `pew` environment, to avoid module conflicts. See below for instructions):
+
+Regardless of whether you choose to use `pew`, the next step is to install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
 
 ### Recommended
 
@@ -48,11 +55,6 @@ Other key commands:
 
 The benefit of `pew` is that you can safely install packages from scratch and not worry about a version conflict. Without `pew`, you're installing dependencies to your entire user space (or perhaps system-wide, depending on your configuration)
 
-Regardless of whether you choose to use `pew`, the next step is to install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
 
 ## Configuration
 
@@ -60,7 +62,7 @@ Modify the following parameters in `encryption_opts.yaml`:
 
 - `cipher_name`: AES-128, AES-192, or AES-256
 
-- `nbits`: Integer between 14 and 22
+- `nbits`: Integer between 14 and 24
 
 `nbits` determines the parameter `n=2**nbits`. Total memory consumed will be: `2**nbits` KiB. Doubling `n` (incrementing `nbits` by 1) doubles the encryption/decryption time.
 
