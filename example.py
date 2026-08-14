@@ -190,12 +190,10 @@ def validate_args(args):
         util.log_fatal(
             'Cannot provide both --encrypt and --decrypt. Please choose one.')
 
-    if args.encrypt is not None:
-        if not os.path.exists(args.encrypt):
+    if args.encrypt is not None and not os.path.exists(args.encrypt):
             util.log_fatal(f'File to encrypt: "{args.encrypt}" does not exist.')
 
-    if args.decrypt is not None:
-        if not os.path.exists(args.decrypt):
+    if args.decrypt is not None and not os.path.exists(args.decrypt):
             util.log_fatal(f'File to decrypt: "{args.decrypt}" does not exist.')
 
     #
@@ -231,6 +229,9 @@ def validate_yaml_file(fname):
         fname,
         error_msg = f'Invalid YAML in encryption options file "{fname}"')
 
+    #
+    # Validate cipher
+    #
     if 'cipher_name' not in opts:
         util.log_debug(
             f'cipher_name option not found in options file "{fname}". Falling'
@@ -244,6 +245,9 @@ def validate_yaml_file(fname):
             + f' {",".join(__key_sizes.keys())}'
             )
 
+    #
+    # Validate "n" parameter
+    #
     if 'nbits' not in opts:
         util.log_debug(
             f'nbits option not found in options file "{fname}". Falling back'
