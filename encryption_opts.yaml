@@ -1,18 +1,9 @@
-
-# salt: calculated during encryption. Stored alongside ciphertext and
-# nonce. The decrypt function needs to know how many bits were used
-# in the salt in order to parse it.
-salt_bits: 16
-
-# nonce: calculated during encryption. Stored alongside ciphertext and
-# nonce. The decrypt function needs to know how many bits were used
-# in the salt in order to parse it.
-nonce_bits: 12
-
 # cipher_name: determines how many bits are in key (128, 192, or 256)
+# As of August 2026, AES-128 is still perfectly strong and not close
+# to being obsolete.
 cipher_name: AES-256
 
-# nbits: cryptography.hazmat.primitives.kdf.scrypt.Scrypt takes a
+# nbits: The "scrypt" KDF algorithm (RFC 7914) takes a
 # parameter "n" which must be a power of 2. Total memory consumption
 # equals 128 * r * n bytes. e.g. n = 2**21 and r = 8 means each
 # password guess requires 2 GiB RAM for each independent password guess.
@@ -26,39 +17,3 @@ cipher_name: AES-256
 # E.g. on a SnapdragonX - X126100 with 8 cores, 8 threads, 2.96 GHz
 # clockspead, n = 21, r = 8, key derivation takes approx. 10 seconds.
 nbits: 21
-
-# r: cryptography.hazmat.primitives.kdf.scrypt.Scrypt takes a
-# parameter "r" which merely determines the internal block size usded
-# by the KDF. Total memory consumption equals 128 * r * n bytes. e.g.
-# n = 2**21 and r = 8 means each password guess requires 2 GiB RAM for
-# each independent password guess. This significantly limits brute force
-# attacks where an attacker has massive parallel compute power but
-# limited memory resources (500,000 parallel threads requires a total of
-# 1 PiB of RAM)
-#
-# "r"" also determines computational hardness. Doubling "r" doubles
-# the computational work, and therefore time, to derive the key.
-#
-# E.g. on a SnapdragonX - X126100 with 8 cores, 8 threads, 2.96 GHz
-# clockspead, n = 21, r = 8, key derivation takes approx. 10 seconds.
-r: 8
-
-# p: parallelization factor. Runs "p" copies of the same algorithm.
-# So total memory consumption equals 128 * r * n * p.
-#
-# On a device with unlimited memory and "p" perfectly parallel workers,
-# key derivation will take roughly the same amount of time (minus
-# context switching overhead) as it would if p = 1.
-#
-# Note that the word "perfectly" above is doing a lot of work. My
-# SnapdragonX - X126100 with 8 cores, 8 threads, but setting n to a
-# reasonably low number like 2**16 (in order to avoid memory saturation
-# when I crank up "p"), Setting "p" to 6 takes ~4.9x longer, and setting
-# "p" to 8 takes ~6.5x longer. Why? Despite the fact that I have 8 cores,
-# my L3 cache is small. The memory bus is heavily accessed, but it's got
-# small bandwidth on my CPU. So 8 cores does NOT mean 8 perfectly parallel
-# workers. Overhead is still a thing.
-#
-# Take-home lesson "p" to 1, 2, or 3. Crank up "n" for increased
-# computational and memory hardness.
-p: 1

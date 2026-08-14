@@ -16,6 +16,11 @@ __encoding = 'utf-8'
 __default_log_level = 'debug'
 
 
+#      As of August 2026, AES-128 is perfeclty safe and not even close to being
+# obsolete. The only forseeable attack over the next 5 years is quantum
+# computing: Grover's algorithm gives quadratic speed-up, so AES-128 tumbles
+# down to 64-bit security, which is a bit too close for comfort.
+__default_cipher = 'AES-128'
 __key_sizes = {
     'AES-128': 16,
     'AES-192': 24,
@@ -26,12 +31,105 @@ __key_sizes = {
 __default_opts_fname = 'encryption_opts.yaml'
 
 
-__min_salt_bits = 12
-__max_salt_bits = 20
+#      For password-based KDFs, Section 5.1 NIST SP 800-132 (2010)
+# https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-132.pdf
+# specifies that the salt must be at least 128 bits.
+#
+# The purpose of salts is anti-precomputation (same password leads to different
+# key) to avoid an attacker amortizing work across targets.
+__salt_bytes = 16
 
 
-__min_nonce_bits = 10
-__max_nonce_bits = 18
+#      Generally, for AES-GCM, we want the nonce to be 96 bits. Unlike CBC
+# mode, GCM mode does not require that the nonce be unpredictable. Just unique.
+#
+#      Section 5.2.1.1 of NIST SP 800-38D (2007)
+# https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf
+# specifies:
+#
+#   "For IVs, it is recommended that implementations restrict support to
+#    the length of 96 bits, to promote interoperability, efficiency, and
+#    simplicity of design."
+#
+#      Beyond this recommendation, Section 8.2 of the same documentation states
+# that when generating the nonce randomly, 96 bits is the absolute minimum.
+#
+#      The perfect method for nonce generation is a deterministic method with
+# size 96 bits. In that case, Section 8.3 of the above NIST document explains
+# that there is no maximum number of encryption invocations using the same key.
+#
+#      However, in practice it is difficult to ensure no repeats with
+# deterministic nonce generation. Therefore, we use a random-bit generator
+# (RGB). In that case, to ensure that sufficiently low probability of using
+# the same (nonce, key) pair on distinct inputs, we assume that the maximum
+# number of invocations (encryptions)is 2**32 (using the same key) before we
+# encounter a collision (birthday problem). This 2**32 ceiling comes from
+# plugging 96-bits into the birthday problem formula, and imposing an acceptable
+# probability of collision at or below 2**-32. This acceptable probability
+# of 2**-32 was a judgement call made when the NIST specification was defined.
+__nonce_bytes = 12
+
+
+#      nbits: the "scrypt" KDF algorithm (RFC 7914) takes a parameter "n" which
+# must be a power of 2. Total memory consumption for a single
+# encryption/decryption event equals 128*r*n bytes. e.g. n = 2**21 and r=8
+# and p=1 means each password guess requires 2 GiB RAM for each independent
+# password guess. This significantly limits brute force attacks where an
+# attacker has massive parallel compute power but limited memory resources
+# (100,000 parallel threads requires a total of 200 TiB of RAM).
+#
+#      nbits also determines computational hardness. Doubling "n" doubles the
+# computational work, and therefore time, to derive the key.
+#
+#      E.g. on a SnapdragonX - X126100 with 8 cores, 8 threads, 2.96 GHz
+# clockspeed, n = 21, r = 8, p = 1, key derivation takes approx. 10 seconds.
+__min_nbits = 17
+__max_nbits = 22
+
+
+#      r: the "scrypt" KDF algorithm (RFC 7914) takes a takes a parameter "r"
+# which determines the internal block size used by the KDF. Each ROMix step
+# moves a block of size 128*r bytes. Total memory consumption equals 128*r*n
+# bytes. This means to achieve memory-hardness, we could either crank up "r" or
+# "n". In practice, we need to scale up "n" because that determines the
+# overall computational work: the long sequential chain of N dependent
+# iterations that can't be parallelized or memory-traded. Therefore, we need
+# N to be a large power of two, in the range (2**17,2**22). Given that, we would
+# quickly run out of memory if we made "r" anything large.
+#
+# In RFC 7914 (written in 2016), the author Colin Percival writes:
+#
+#      "At the current time, r=8 and p=1 appears to yield good
+#       results, but as memory latency and CPU parallelism increase,
+#       it is likely that the optimum values for both r and p will
+#       increase."
+#
+#      For these reasons, we hard-code "r" to be 8 bytes here.
+__r = 8
+
+#      p: parallelization factor. Runs "p" copies of the same algorithm. This
+# reuses the same memory buffer, and runs the same algorith "p" times serially.
+# "p" is therefore an additional knob on computational hardness after hitting
+# your memory ceiling.
+#
+#      On a device with unlimited memory and "p" perfectly parallel workers,
+# key derivation will take roughly the same amount of time (minus context-
+# switching overhead) as it would if p = 1.
+#
+#      Note that the word "perfectly" above is doing a lot of work. My
+# SnapdragonX X126100 has 8 cores and 8 threads. Setting "p" to 6 takes ~4.9x
+# longer than setting p = 1, and setting "p" to 8 takes ~6.5x longer than
+# setting p = 1. These represent genuine speed-ups (better than 6x and 8x
+# longer, respectively), but they're a far cry away from "the same time as p=1".
+
+#      Why don't I get perfect speed up for p values up to and including 8?
+# Despite my 8 cores, my L3 cache is small. The memory bus is getting
+# saturated, but it's got small bandwidth on my CPU. So 8 cores does NOT mean 8
+# perfectly parallel workers. Overhead is still a thing.
+#
+#      Take-home lesson: Set "p" to 1, 2, or 3. Crank up "n" for increased
+# computational and memory hardness.
+__p = 1
 
 
 def parse_args():
@@ -106,76 +204,75 @@ def validate_yaml_file(fname):
             util.log_fatal(
                 f'Invalid YAML in encryption options file "{fname}": {e}')
 
-    #
-    # Validate salt_bits
-    #
-    if 'salt_bits' not in opts:
+    if 'cipher_name' not in opts:
         util.log_debug(
-            f'Salt bits parameter not provided. Falling back on minimum salt'
-          + f' bits: {__min_salt_bits}')
-        opts['salt_bits'] = __min_salt_bits
+            f'cipher_name option not found in options file "{fname}". Falling'
+          + f' back on default: {__default_cipher}')
+        opts['cipher_name'] = __default_cipher
 
-    salt_bits = opts['salt_bits']
-    if not isinstance(salt_bits, int):
+    cipher_name = opts['cipher_name']
+    if cipher_name not in __key_sizes:
         util.log_fatal(
-            f'salt_bits "{salt_bits}" is of type "{type(salt_bits)}"'
-            f' but expected integer.')
+            f'unknown cipher "{cipher_name}". Recognized ciphers are:'
+            + f' {",".join(__key_sizes.keys())}'
+            )
 
-    if (salt_bits < __min_salt_bits or salt_bits > __max_salt_bits):
-        util.log_fatal(
-            f'Invalid value for salt_bits: {salt_bits}. Must be integer'
-          + f' in range: ({__min_salt_bits}, {__max_salt_bits})')
-
-    #
-    # Validate nonce_bits
-    #
-    if 'nonce_bits' not in opts:
+    if 'nbits' not in opts:
         util.log_debug(
-            f'Nonce bits parameter not provided. Falling back on minimum nonce'
-          + f' bits: {__min_nonce_bits}')
-        opts['nonce_bits'] = __min_nonce_bits
+            f'nbits option not found in options file "{fname}". Falling back'
+          + f' on min_nbit value of: {__min_nbits}. With r={__r} and p={__p},'
+          + f' this will require: {128*2**__min_nbits*__r/1024/1024} MiB of RAM'
+          + f' per encryption/decryption (128*n*r bytes).'
+        )
+        opts['nbits'] = __min_nbits
 
-    nonce_bits = opts['nonce_bits']
-    if not isinstance(nonce_bits, int):
+    nbits = opts['nbits']
+
+    if not isinstance(nbits, int):
         util.log_fatal(
-            f'nonce_bits "{nonce_bits}" is of type "{type(nonce_bits)}"'
-            f' but expected integer.')
+            f'Invalid type for "nbits": {type(nbits)} (value provided:'
+          + f' "{nbits}"). Must be an integer.'
+        )
 
-    if (nonce_bits < __min_nonce_bits or nonce_bits > __max_nonce_bits):
+    if nbits < __min_nbits:
         util.log_fatal(
-            f'Invalid value for nonce_bits: {nonce_bits}. Must be integer'
-          + f' in range: ({__min_nonce_bits}, {__max_nonce_bits})')
+            f'Your value for nbits: {nbits} is too low. Decryption attempts'
+          + f' will only cost {128*2**nbits*__r/1024/1024} MiB of RAM per'
+          + f' decryption, which is insufficiently hard for an attacker. It'
+          + f' will also take a trivial amount of time to decrypt.\n Allowed'
+          + f' values for "nbits" are: [{__min_nbits,__max_nbits}].'
+        )
 
-    breakpoint()
+    if nbits < __min_nbits:
+        util.log_fatal(
+            f'Your value for nbits: {nbits} is too high. Decryption attempts'
+          + f' will cost {128*2**nbits*__r/1024/1024} MiB of RAM per'
+          + f' decryption. "n" also determines the wait time for decryption.\n'
+          + f' Allowed values for "nbits" are: [{__min_nbits,__max_nbits}].'
+        )
 
 
-def encrypt(data: bytes, password: str, encryption_meta: dict) -> bytes:
+def encrypt(data: bytes, password: str, encryption_opts: dict) -> bytes:
 
-    salt_bits = encryption_meta['salt_bits']
-    nonce_bits = encryption_meta['nonce_bits']
-
-    salt = os.urandom(salt_bits)
-    key = _derive_key(password, salt, encryption_meta)
-    nonce = os.urandom(nonce_bits)
+    salt = os.urandom(__salt_bytes)
+    key = _derive_key(password, salt, encryption_opts)
+    nonce = os.urandom(__nonce_bytes)
     ciphertext = AESGCM(key).encrypt(nonce, data, None)
 
     return base64.b64encode(salt + nonce + ciphertext)
 
 
-def decrypt(encryption_meta: dict, password: str, ) -> bytes:
+def decrypt(encryption_opts: dict, password: str, ) -> bytes:
 
-    token = encryption_meta['token']
+    token = encryption_opts['token']
 
     raw = base64.b64decode(token)
 
-    salt_bits  = encryption_meta['salt_bits']
-    nonce_bits = encryption_meta['nonce_bits']
+    salt       = raw[:__salt_bytes]
+    nonce      = raw[__salt_bytes:__salt_bytes + __nonce_bytes]
+    ciphertext = raw[__salt_bytes + __nonce_bytes:]
 
-    salt       = raw[:salt_bits]
-    nonce      = raw[salt_bits:salt_bits + nonce_bits]
-    ciphertext = raw[salt_bits + nonce_bits:]
-
-    key = _derive_key(password, salt, encryption_meta)
+    key = _derive_key(password, salt, encryption_opts)
     try:
         return AESGCM(key).decrypt(nonce, ciphertext, None)
     except InvalidTag as e:
@@ -183,19 +280,14 @@ def decrypt(encryption_meta: dict, password: str, ) -> bytes:
         return bytes()
 
 
-def _derive_key(password: str, salt: bytes, encryption_meta: dict) -> bytes:
+def _derive_key(password: str, salt: bytes, encryption_opts: dict) -> bytes:
 
-    cipher_name = encryption_meta['cipher_name']
-    if cipher_name not in __key_sizes:
-        util.log_fatal(
-            f'unknown cipher "{cipher_name}". Recognized ciphers are:'
-            + f' {",".join(__key_sizes.keys())}'
-            )
+    cipher_name = encryption_opts['cipher_name']
 
     key_size = __key_sizes[cipher_name]
-    nbits    = encryption_meta['nbits']
-    r        = encryption_meta['r']
-    p        = encryption_meta['p']
+    nbits    = encryption_opts['nbits']
+    r        = encryption_opts['r']
+    p        = encryption_opts['p']
 
 
     kdf = Scrypt(salt = salt, length = key_size, n = 2**nbits, r = r, p = p)
@@ -213,12 +305,12 @@ def main() -> None:
 
     util.set_log_level(args.log_level)
 
-    opts = load_encryption_options(args.opts_fname)
+    encryption_opts = load_encryption_options(args.opts_fname)
 
     # the password stays in your head. You never write it down ANYWHERE.
     password = getpass('Enter password: ')
 
-    decrypted = decrypt(encryption_meta, password)
+    decrypted = decrypt(encryption_opts, password)
 
     util.log_info(f'Password has been copied to clipboard.')
     pyperclip.copy(decrypted.decode(__encoding))
