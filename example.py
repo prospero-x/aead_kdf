@@ -140,7 +140,7 @@ def parse_args():
         type = str,
         default = None,
         required = False,
-        help = 'data to encrypt',
+        help = 'file containing data to encrypt',
     )
 
     parser.add_argument(
@@ -173,15 +173,45 @@ def parse_args():
 
 def validate_args(args):
     #
-    # validate log level
+    # validate log level. util.py already throws error for unrecognized/invalid
+    # levels.
     #
     util.set_log_level(args.log_level)
 
+    #
+    # validate --encrypt and --decrypt parameters
+    #
+    if args.encrypt is None and args.decrypt is None:
+        util.log_fatal(
+            'Must provide exactly one of the following flags: --encrypt OR'
+          + ' --decrypt.')
+
+    if args.encrypt is not None and args.decrypt is not None:
+        util.log_fatal(
+            'Cannot provide both --encrypt and --decrypt. Please choose one.')
+
+    if args.encrypt is not None:
+        if not os.path.exists(args.encrypt):
+            util.log_fatal(f'File to encrypt: "{args.encrypt}" does not exist.')
+
+    if args.decrypt is not None:
+        if not os.path.exists(args.decrypt):
+            util.log_fatal(f'File to decrypt: "{args.decrypt}" does not exist.')
 
     #
     # validate encryption options YAML file
     #
-    validate_yaml_file(args.encryption_opts)
+    encryption_opts = None
+    if args.encrypt is not None:
+        # We only require an encryption options file if we're encrypting.
+        # If we're *decrypting* a file, we want to glean all the relevant
+        # parameters (n, cipher_name, etc) directly from the encrypted file.
+        #
+        # This allows us to pass around the encrypted file as a single package
+        # without worrying about sending the encryption parameters along with
+        # it.
+        encryption_opts = validate_yaml_file(args.encryption_opts)
+    return encryption_opts
 
 
 def validate_yaml_file(fname):
@@ -197,12 +227,9 @@ def validate_yaml_file(fname):
             f'Invalid file extention on options file "{fname}":'
           + f' Expected YAML file.')
 
-    with open(fname) as f:
-        try:
-            opts = yaml.safe_load(f)
-        except yaml.YAMLError as e:
-            util.log_fatal(
-                f'Invalid YAML in encryption options file "{fname}": {e}')
+    opts = load_yaml_file(
+        fname,
+        error_msg = f'Invalid YAML in encryption options file "{fname}"')
 
     if 'cipher_name' not in opts:
         util.log_debug(
@@ -251,6 +278,17 @@ def validate_yaml_file(fname):
           + f' Allowed values for "nbits" are: [{__min_nbits,__max_nbits}].'
         )
 
+    return opts
+
+
+def load_yaml_file(fname, error_msg = None):
+    error_msg = error_msg or f'Invalid YAML file "{fname}"'
+    with open(fname) as f:
+        try:
+            return yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            util.log_fatal(f'{error_msg}: {e}')
+
 
 def encrypt(data: bytes, password: str, encryption_opts: dict) -> bytes:
 
@@ -286,12 +324,14 @@ def _derive_key(password: str, salt: bytes, encryption_opts: dict) -> bytes:
 
     key_size = __key_sizes[cipher_name]
     nbits    = encryption_opts['nbits']
-    r        = encryption_opts['r']
-    p        = encryption_opts['p']
 
 
-    kdf = Scrypt(salt = salt, length = key_size, n = 2**nbits, r = r, p = p)
-    util.log_debug(f'Deriving key with n = 2^{nbits}, r = {r}, p = {p}...')
+    kdf = Scrypt(salt = salt, length = key_size, n = 2**nbits, r=__r, p=__p)
+
+    RAM_MiB = 128*2**nbits*__r / 1024 / 1024
+    util.log_info(
+        f'Deriving key with n = 2^{nbits}, r = {__r}, p = {__p}\n(will consume'
+      + f' {RAM_MiB:.2F} MiB memory)...')
     start = time.time()
     key = kdf.derive(password.encode())
     dur = time.time() - start
@@ -299,23 +339,61 @@ def _derive_key(password: str, salt: bytes, encryption_opts: dict) -> bytes:
     return key
 
 
+def write_ciphertext_to_file(token, encryption_opts, plaintext_fname):
+
+    # save nbits, r, p, and cipher_name (key length) alongside
+    # token so that users can deduce these parameters directly from
+    # the encrypted data when decrypting.
+    #
+    # "token" is a concatenation of: salt, nonce, ciphertext, and GCM auth tag
+    out_data = {
+        'nbits': encryption_opts['nbits'],
+        'r': __r,
+        'p': __p,
+        'cipher_name': encryption_opts['cipher_name'],
+
+        # token will be saved to the file as binary, but that's OK.
+        # it will appear in the file with the prefix "!!binary"
+        'token': token,
+    }
+    out_fname = plaintext_fname + '.encrypted'
+    util.log_info(f'Saving encrypted ciphertext to "{out_fname}"...')
+    with open(out_fname, 'w') as f:
+        yaml.dump(out_data, f)
+
+
+def write_plaintext_to_file(plaintext, encrypted_fname):
+    out_fname_base = os.path.splitext(encrypted_fname)[0]
+    out_fname = out_fname_base + '.decrypted'
+    util.log_info(f'Saving decrypted plaintext to "{out_fname}"...')
+    with open(out_fname, 'w') as f:
+        f.write(plaintext)
+
+
 def main() -> None:
     args = parse_args()
-    validate_args(args)
+    encryption_opts = validate_args(args)
 
     util.set_log_level(args.log_level)
-
-    encryption_opts = load_encryption_options(args.opts_fname)
 
     # the password stays in your head. You never write it down ANYWHERE.
     password = getpass('Enter password: ')
 
-    decrypted = decrypt(encryption_opts, password)
+    file_to_encrypt = args.encrypt
+    if file_to_encrypt is not None:
+        with open(file_to_encrypt, 'r') as f:
+            plaintext = f.read()
 
-    util.log_info(f'Password has been copied to clipboard.')
-    pyperclip.copy(decrypted.decode(__encoding))
+        token = encrypt(plaintext.encode(__encoding), password, encryption_opts)
 
-    delay_clear_clipboard()
+        write_ciphertext_to_file(token, encryption_opts, file_to_encrypt)
+    else:
+        file_to_decrypt = args.decrypt
+        encrypted_data = load_yaml_file(file_to_decrypt)
+
+        decrypted = decrypt(encrypted_data, password)
+
+        write_plaintext_to_file(decrypted.decode(__encoding), file_to_decrypt)
 
 
 if __name__ == '__main__':
